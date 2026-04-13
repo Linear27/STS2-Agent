@@ -62,6 +62,7 @@
 | --- | --- |
 | `MAIN_MENU` | 主菜单、补丁说明、子菜单、Logo 动画 |
 | `CHARACTER_SELECT` | 角色选择界面 |
+| `CUSTOM_RUN` | Custom Mode / 自定义开局界面 |
 | `MAP` | 地图界面 |
 | `COMBAT` | 战斗中 |
 | `EVENT` | 事件交互 |
@@ -877,7 +878,37 @@
 | `card_index` | number \| null | 手牌索引（`play_card` 时使用） |
 | `target_index` | number \| null | 目标索引（需要指定目标的卡牌使用） |
 | `option_index` | number \| null | 选项索引（地图/奖励/选牌等使用） |
+| `seed` | string \| null | 自定义开局 seed（`set_custom_seed` 使用） |
+| `ascension` | number \| null | 绝对 ascension 等级（`set_custom_ascension` 使用） |
+| `modifier_id` | string \| null | 单个自定义 modifier id（`toggle_custom_modifier` 使用） |
+| `modifier_index` | number \| null | 单个自定义 modifier 索引；当 `modifier_id` 重复时优先使用 |
+| `modifier_ids` | string[] \| null | 完整自定义 modifier 集合（`set_custom_modifiers` 使用） |
+| `enabled` | boolean \| null | 是否显式启用 / 禁用 modifier（`toggle_custom_modifier` 可选） |
 | `client_context` | object \| null | 可选的客户端上下文（如调用来源标识） |
+
+### Custom Run 扩展
+
+- `screen = "CUSTOM_RUN"` 时，状态快照会额外包含 `custom_run` payload。
+- `custom_run` 至少包含：
+  - `selected_character_id`
+  - `ascension` / `max_ascension`
+  - `seed`
+  - `modifier_ids`
+  - `characters[]`
+  - `modifiers[]`
+  - `can_set_seed` / `can_set_ascension` / `can_set_modifiers`
+- 新增动作：
+  - `open_custom_run`
+  - `set_custom_seed`
+  - `set_custom_ascension`
+- `toggle_custom_modifier`
+- `set_custom_modifiers`
+
+说明：
+
+- `toggle_custom_modifier` 支持 `modifier_id` 或 `modifier_index`
+- 当某些 modifier 存在重复 `modifier_id`（例如 `CHARACTER_CARDS`）时，应该使用 `modifier_index`
+- 现有 `select_character` / `increase_ascension` / `decrease_ascension` / `embark` 也可在 `CUSTOM_RUN` 屏幕下使用。
 
 ### 通用响应结构（ActionResponsePayload）
 
@@ -1330,9 +1361,11 @@
 | --- | --- | --- |
 | 主菜单续局 / 放弃 | `continue_run` / `abandon_run` | 已实现，待实机验证 |
 | 主菜单开局入口 | `open_character_select` | 已实现，待实机验证 |
+| 主菜单 Custom Mode 入口 | `open_custom_run` | 已实现，待实机验证 |
 | 主菜单时间线入口 | `open_timeline` / `close_main_menu_submenu` | 已实现，待实机验证 |
 | 时间线交互 | `timeline` / `choose_timeline_epoch` / `confirm_timeline_overlay` | 已实现，待实机验证 |
 | 角色选择 | `character_select` / `select_character` / `embark` | 已实现，待实机验证 |
+| Custom Mode 固定 seed / modifier 配置 | `custom_run` / `set_custom_seed` / `set_custom_ascension` / `toggle_custom_modifier` / `set_custom_modifiers` | 已实现，待实机验证 |
 | 药水系统 | `run.potions[*].can_use` / `use_potion` / `discard_potion` | 已实现，待实机验证 |
 | 阻塞弹窗 | `modal` / `confirm_modal` / `dismiss_modal` | 已实现，待实机验证 |
 | 游戏结束 | `game_over` / `return_to_main_menu` | 已实现，待实机验证 |

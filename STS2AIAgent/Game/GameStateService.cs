@@ -34,6 +34,7 @@ using MegaCrit.Sts2.Core.Nodes.Rooms;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
+using MegaCrit.Sts2.Core.Nodes.Screens.CustomRun;
 using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
@@ -52,8 +53,8 @@ namespace STS2AIAgent.Game;
 
 internal static class GameStateService
 {
-    private const int StateVersion = 8;
-    private const int AgentViewVersion = 2;
+    private const int StateVersion = 9;
+    private const int AgentViewVersion = 3;
 
     public static GameStatePayload BuildStatePayload()
     {
@@ -70,6 +71,7 @@ internal static class GameStateService
         var map = BuildMapPayload(currentScreen, runState);
         var selection = BuildSelectionPayload(currentScreen);
         var characterSelect = BuildCharacterSelectPayload(currentScreen);
+        var customRun = BuildCustomRunPayload(currentScreen);
         var timeline = BuildTimelinePayload(currentScreen);
         var chest = BuildChestPayload(currentScreen);
         var eventPayload = BuildEventPayload(currentScreen);
@@ -95,6 +97,7 @@ internal static class GameStateService
             map = map,
             selection = selection,
             character_select = characterSelect,
+            custom_run = customRun,
             timeline = timeline,
             chest = chest,
             @event = eventPayload,
@@ -116,6 +119,7 @@ internal static class GameStateService
                 map,
                 selection,
                 characterSelect,
+                customRun,
                 timeline,
                 chest,
                 eventPayload,
@@ -146,6 +150,17 @@ internal static class GameStateService
             {
                 mode = characterSelectScreen.Lobby.NetService.Type.IsMultiplayer() ? "multiplayer" : "singleplayer",
                 phase = "character_select",
+                control_scope = "local_player"
+            };
+        }
+
+        var customRunScreen = GetCustomRunScreen(currentScreen);
+        if (customRunScreen != null)
+        {
+            return new SessionPayload
+            {
+                mode = customRunScreen.Lobby.NetService.Type.IsMultiplayer() ? "multiplayer" : "singleplayer",
+                phase = "custom_run",
                 control_scope = "local_player"
             };
         }
@@ -249,6 +264,16 @@ internal static class GameStateService
             descriptors.Add(new ActionDescriptor
             {
                 name = "open_character_select",
+                requires_target = false,
+                requires_index = false
+            });
+        }
+
+        if (CanOpenCustomRun(currentScreen))
+        {
+            descriptors.Add(new ActionDescriptor
+            {
+                name = "open_custom_run",
                 requires_target = false,
                 requires_index = false
             });
@@ -574,6 +599,48 @@ internal static class GameStateService
             });
         }
 
+        if (CanSetCustomSeed(currentScreen))
+        {
+            descriptors.Add(new ActionDescriptor
+            {
+                name = "set_custom_seed",
+                requires_target = false,
+                requires_index = false,
+                required_parameters = ["seed"]
+            });
+        }
+
+        if (CanSetCustomAscension(currentScreen))
+        {
+            descriptors.Add(new ActionDescriptor
+            {
+                name = "set_custom_ascension",
+                requires_target = false,
+                requires_index = false,
+                required_parameters = ["ascension"]
+            });
+        }
+
+        if (CanSetCustomModifiers(currentScreen))
+        {
+            descriptors.Add(new ActionDescriptor
+            {
+                name = "toggle_custom_modifier",
+                requires_target = false,
+                requires_index = false,
+                required_parameters = ["modifier_id"],
+                optional_parameters = ["enabled"]
+            });
+
+            descriptors.Add(new ActionDescriptor
+            {
+                name = "set_custom_modifiers",
+                requires_target = false,
+                requires_index = false,
+                required_parameters = ["modifier_ids"]
+            });
+        }
+
         if (CanUsePotion(currentScreen, combatState, runState))
         {
             descriptors.Add(new ActionDescriptor
@@ -850,7 +917,9 @@ internal static class GameStateService
         }
 
         return GetCharacterSelectButtons(currentScreen)
-            .Any(button => !button.IsLocked && button.IsEnabled && button.IsVisibleInTree());
+                .Any(button => !button.IsLocked && button.IsEnabled && button.IsVisibleInTree())
+            || GetCustomRunCharacterButtons(currentScreen)
+                .Any(button => !button.IsLocked && button.IsEnabled && button.IsVisibleInTree());
     }
 
     public static bool CanContinueRun(IScreenContext? currentScreen)
@@ -907,6 +976,11 @@ internal static class GameStateService
         // button has not become visible in the scene tree. If there is no active run flow to
         // continue or abandon, prefer exposing character select instead of hard-blocking.
         return !CanContinueRun(currentScreen) && !CanAbandonRun(currentScreen);
+    }
+
+    public static bool CanOpenCustomRun(IScreenContext? currentScreen)
+    {
+        return CanOpenCharacterSelect(currentScreen);
     }
 
     public static bool CanOpenTimeline(IScreenContext? currentScreen)
@@ -988,6 +1062,21 @@ internal static class GameStateService
     public static bool CanDecreaseAscension(IScreenContext? currentScreen)
     {
         return CanAdjustAscension(currentScreen, delta: -1);
+    }
+
+    public static bool CanSetCustomSeed(IScreenContext? currentScreen)
+    {
+        return CanEditCustomRun(currentScreen);
+    }
+
+    public static bool CanSetCustomAscension(IScreenContext? currentScreen)
+    {
+        return CanEditCustomRun(currentScreen);
+    }
+
+    public static bool CanSetCustomModifiers(IScreenContext? currentScreen)
+    {
+        return CanEditCustomRun(currentScreen);
     }
 
     public static bool CanChooseTimelineEpoch(IScreenContext? currentScreen)
@@ -1705,6 +1794,11 @@ internal static class GameStateService
             names.Add("open_character_select");
         }
 
+        if (CanOpenCustomRun(currentScreen))
+        {
+            names.Add("open_custom_run");
+        }
+
         if (CanOpenTimeline(currentScreen))
         {
             names.Add("open_timeline");
@@ -1865,6 +1959,22 @@ internal static class GameStateService
             names.Add("decrease_ascension");
         }
 
+        if (CanSetCustomSeed(currentScreen))
+        {
+            names.Add("set_custom_seed");
+        }
+
+        if (CanSetCustomAscension(currentScreen))
+        {
+            names.Add("set_custom_ascension");
+        }
+
+        if (CanSetCustomModifiers(currentScreen))
+        {
+            names.Add("toggle_custom_modifier");
+            names.Add("set_custom_modifiers");
+        }
+
         if (CanUsePotion(currentScreen, combatState, runState))
         {
             names.Add("use_potion");
@@ -1967,6 +2077,7 @@ internal static class GameStateService
         MapPayload? map,
         SelectionPayload? selection,
         CharacterSelectPayload? characterSelect,
+        CustomRunPayload? customRun,
         TimelinePayload? timeline,
         ChestPayload? chest,
         EventPayload? eventPayload,
@@ -1992,6 +2103,7 @@ internal static class GameStateService
             map = BuildAgentMapPayload(map),
             selection = BuildAgentSelectionPayload(selection, glossaryTerms),
             character_select = BuildAgentCharacterSelectPayload(characterSelect),
+            custom_run = BuildAgentCustomRunPayload(customRun),
             timeline = BuildAgentTimelinePayload(timeline),
             chest = BuildAgentChestPayload(chest),
             @event = BuildAgentEventPayload(eventPayload),
@@ -2286,6 +2398,36 @@ internal static class GameStateService
                 line = character.is_random ? $"{character.name} (随机)" : character.name,
                 locked = character.is_locked,
                 selected = character.is_selected
+            }).ToArray()
+        };
+    }
+
+    private static object? BuildAgentCustomRunPayload(CustomRunPayload? customRun)
+    {
+        if (customRun == null)
+        {
+            return null;
+        }
+
+        return new
+        {
+            selected = customRun.selected_character_id,
+            embark = customRun.can_embark,
+            ascension = customRun.ascension,
+            seed = customRun.seed,
+            modifier_ids = customRun.modifier_ids,
+            characters = customRun.characters.Select(character => new
+            {
+                i = character.index,
+                line = character.is_random ? $"{character.name} (随机)" : character.name,
+                locked = character.is_locked,
+                selected = character.is_selected
+            }).ToArray(),
+            modifiers = customRun.modifiers.Select(modifier => new
+            {
+                id = modifier.modifier_id,
+                line = modifier.is_selected ? $"[x] {modifier.name}" : $"[ ] {modifier.name}",
+                selected = modifier.is_selected
             }).ToArray()
         };
     }
@@ -2888,11 +3030,10 @@ internal static class GameStateService
             };
         }
 
-        var characterSelectScreen = GetCharacterSelectScreen(currentScreen);
-        if (characterSelectScreen != null)
+        var startRunLobby = GetStartRunLobby(currentScreen);
+        if (startRunLobby != null)
         {
-            var lobby = characterSelectScreen.Lobby;
-            if (!lobby.NetService.Type.IsMultiplayer())
+            if (!startRunLobby.NetService.Type.IsMultiplayer())
             {
                 return null;
             }
@@ -2900,10 +3041,10 @@ internal static class GameStateService
             return new MultiplayerPayload
             {
                 is_multiplayer = true,
-                net_game_type = lobby.NetService.Type.ToString(),
-                local_player_id = NetIdToString(lobby.LocalPlayer.id),
-                player_count = lobby.Players.Count,
-                connected_player_ids = lobby.Players
+                net_game_type = startRunLobby.NetService.Type.ToString(),
+                local_player_id = NetIdToString(startRunLobby.LocalPlayer.id),
+                player_count = startRunLobby.Players.Count,
+                connected_player_ids = startRunLobby.Players
                     .OrderBy(player => player.slotId)
                     .Select(player => NetIdToString(player.id))
                     .ToArray()
@@ -3130,6 +3271,94 @@ internal static class GameStateService
                     is_locked = button.IsLocked,
                     is_selected = false,
                     is_random = button.IsRandom
+                }).ToArray()
+            };
+        }
+    }
+
+    private static CustomRunPayload? BuildCustomRunPayload(IScreenContext? currentScreen)
+    {
+        var screen = GetCustomRunScreen(currentScreen);
+        if (screen == null)
+        {
+            return null;
+        }
+
+        var buttons = GetCustomRunCharacterButtons(currentScreen);
+        var modifiers = GetCustomRunAvailableModifiers(currentScreen);
+        try
+        {
+            var lobby = screen.Lobby;
+            var localPlayer = lobby.LocalPlayer;
+            var waitingPanel = GetInstanceFieldValue<Control>(screen, "_readyAndWaitingContainer");
+            var selectedCharacterId = localPlayer.character?.Id.Entry;
+            var selectedModifierIds = new HashSet<string>(
+                lobby.Modifiers.Select(modifier => modifier.Id.Entry),
+                StringComparer.Ordinal);
+
+            return new CustomRunPayload
+            {
+                selected_character_id = selectedCharacterId,
+                is_multiplayer = lobby.NetService.Type.IsMultiplayer(),
+                net_game_type = lobby.NetService.Type.ToString(),
+                can_embark = CanEmbark(currentScreen),
+                can_unready = CanUnready(currentScreen),
+                can_increase_ascension = CanIncreaseAscension(currentScreen),
+                can_decrease_ascension = CanDecreaseAscension(currentScreen),
+                can_set_seed = CanSetCustomSeed(currentScreen),
+                can_set_ascension = CanSetCustomAscension(currentScreen),
+                can_set_modifiers = CanSetCustomModifiers(currentScreen),
+                local_ready = localPlayer.isReady,
+                is_waiting_for_players = waitingPanel?.Visible ?? false,
+                player_count = lobby.Players.Count,
+                max_players = lobby.MaxPlayers > 0 ? lobby.MaxPlayers : lobby.Players.Count,
+                ascension = lobby.Ascension,
+                max_ascension = lobby.MaxAscension,
+                seed = lobby.Seed,
+                modifier_ids = selectedModifierIds.ToArray(),
+                players = lobby.Players
+                    .OrderBy(player => player.slotId)
+                    .Select(player => BuildCharacterSelectPlayerPayload(player, localPlayer.id))
+                    .ToArray(),
+                characters = buttons.Select((button, index) => new CharacterSelectOptionPayload
+                {
+                    index = index,
+                    character_id = button.Character.Id.Entry,
+                    name = button.Character.Title.GetFormattedText(),
+                    is_locked = button.IsLocked,
+                    is_selected = selectedCharacterId == button.Character.Id.Entry,
+                    is_random = button.IsRandom
+                }).ToArray(),
+                modifiers = modifiers.Select((modifier, index) => new CustomRunModifierOptionPayload
+                {
+                    index = index,
+                    modifier_id = modifier.Id.Entry,
+                    name = modifier.Title.GetFormattedText(),
+                    description = modifier.Description.GetFormattedText(),
+                    is_selected = selectedModifierIds.Contains(modifier.Id.Entry)
+                }).ToArray()
+            };
+        }
+        catch
+        {
+            return new CustomRunPayload
+            {
+                characters = buttons.Select((button, index) => new CharacterSelectOptionPayload
+                {
+                    index = index,
+                    character_id = button.Character.Id.Entry,
+                    name = button.Character.Title.GetFormattedText(),
+                    is_locked = button.IsLocked,
+                    is_selected = false,
+                    is_random = button.IsRandom
+                }).ToArray(),
+                modifiers = modifiers.Select((modifier, index) => new CustomRunModifierOptionPayload
+                {
+                    index = index,
+                    modifier_id = modifier.Id.Entry,
+                    name = modifier.Title.GetFormattedText(),
+                    description = modifier.Description.GetFormattedText(),
+                    is_selected = false
                 }).ToArray()
             };
         }
@@ -4348,6 +4577,21 @@ internal static class GameStateService
         return currentScreen as NCharacterSelectScreen;
     }
 
+    public static NCustomRunScreen? GetCustomRunScreen(IScreenContext? currentScreen)
+    {
+        return currentScreen as NCustomRunScreen;
+    }
+
+    public static StartRunLobby? GetStartRunLobby(IScreenContext? currentScreen)
+    {
+        if (GetCharacterSelectScreen(currentScreen) is { } characterSelectScreen)
+        {
+            return characterSelectScreen.Lobby;
+        }
+
+        return GetCustomRunScreen(currentScreen)?.Lobby;
+    }
+
     public static NMultiplayerTest? GetMultiplayerTestScene()
     {
         var currentScene = NGame.Instance?.RootSceneContainer?.CurrentScene;
@@ -4417,14 +4661,84 @@ internal static class GameStateService
             .ToArray();
     }
 
+    public static IReadOnlyList<NCharacterSelectButton> GetCustomRunCharacterButtons(IScreenContext? currentScreen)
+    {
+        var screen = GetCustomRunScreen(currentScreen);
+        if (screen == null)
+        {
+            return Array.Empty<NCharacterSelectButton>();
+        }
+
+        return FindDescendants<NCharacterSelectButton>(screen)
+            .Where(node => GodotObject.IsInstanceValid(node))
+            .OrderBy(node => node.GlobalPosition.Y)
+            .ThenBy(node => node.GlobalPosition.X)
+            .ToArray();
+    }
+
     public static NConfirmButton? GetCharacterEmbarkButton(IScreenContext? currentScreen)
     {
-        return GetCharacterSelectScreen(currentScreen)?.GetNodeOrNull<NConfirmButton>("ConfirmButton");
+        var characterSelectScreen = GetCharacterSelectScreen(currentScreen);
+        if (characterSelectScreen != null)
+        {
+            return characterSelectScreen.GetNodeOrNull<NConfirmButton>("ConfirmButton");
+        }
+
+        return GetInstanceFieldValue<NConfirmButton>(GetCustomRunScreen(currentScreen), "_confirmButton");
     }
 
     public static NBackButton? GetCharacterUnreadyButton(IScreenContext? currentScreen)
     {
-        return GetCharacterSelectScreen(currentScreen)?.GetNodeOrNull<NBackButton>("UnreadyButton");
+        var characterSelectScreen = GetCharacterSelectScreen(currentScreen);
+        if (characterSelectScreen != null)
+        {
+            return characterSelectScreen.GetNodeOrNull<NBackButton>("UnreadyButton");
+        }
+
+        return GetInstanceFieldValue<NBackButton>(GetCustomRunScreen(currentScreen), "_unreadyButton");
+    }
+
+    public static LineEdit? GetCustomRunSeedInput(IScreenContext? currentScreen)
+    {
+        return GetInstanceFieldValue<LineEdit>(GetCustomRunScreen(currentScreen), "_seedInput");
+    }
+
+    public static NCustomRunModifiersList? GetCustomRunModifiersList(IScreenContext? currentScreen)
+    {
+        return GetInstanceFieldValue<NCustomRunModifiersList>(GetCustomRunScreen(currentScreen), "_modifiersList");
+    }
+
+    public static IReadOnlyList<ModifierModel> GetCustomRunAvailableModifiers(IScreenContext? currentScreen)
+    {
+        var modifiersList = GetCustomRunModifiersList(currentScreen);
+        if (modifiersList == null)
+        {
+            return Array.Empty<ModifierModel>();
+        }
+
+        var allModifiers = InvokeInstanceMethod<IEnumerable<ModifierModel>>(modifiersList, "GetAllModifiers");
+        if (allModifiers != null)
+        {
+            return allModifiers.ToArray();
+        }
+
+        var tickboxes = GetInstanceFieldValue<IEnumerable>(modifiersList, "_modifierTickboxes");
+        if (tickboxes == null)
+        {
+            return Array.Empty<ModifierModel>();
+        }
+
+        var collected = new List<ModifierModel>();
+        foreach (var tickbox in tickboxes)
+        {
+            var modifier = InvokeInstanceMethod<ModifierModel>(tickbox, "get_Modifier");
+            if (modifier != null)
+            {
+                collected.Add(modifier);
+            }
+        }
+
+        return collected;
     }
 
     public static NMainMenuTextButton? GetMainMenuContinueButton(NMainMenu mainMenu)
@@ -4612,6 +4926,7 @@ internal static class GameStateService
             NCombatRoom => "COMBAT",
             NMapScreen or NMapRoom => "MAP",
             NCharacterSelectScreen => "CHARACTER_SELECT",
+            NCustomRunScreen or NCustomRunLoadScreen => "CUSTOM_RUN",
             NPatchNotesScreen => "MAIN_MENU",
             NSubmenu => "MAIN_MENU",
             NLogoAnimation => "MAIN_MENU",
@@ -4682,13 +4997,12 @@ internal static class GameStateService
 
     private static bool CanAdjustAscension(IScreenContext? currentScreen, int delta)
     {
-        var screen = GetCharacterSelectScreen(currentScreen);
-        if (screen == null)
+        var lobby = GetStartRunLobby(currentScreen);
+        if (lobby == null)
         {
             return false;
         }
 
-        var lobby = screen.Lobby;
         if (lobby.NetService.Type == NetGameType.Client || lobby.LocalPlayer.isReady)
         {
             return false;
@@ -4696,6 +5010,42 @@ internal static class GameStateService
 
         var nextAscension = lobby.Ascension + delta;
         return nextAscension >= 0 && nextAscension <= lobby.MaxAscension;
+    }
+
+    private static bool CanEditCustomRun(IScreenContext? currentScreen)
+    {
+        var screen = GetCustomRunScreen(currentScreen);
+        if (screen == null)
+        {
+            return false;
+        }
+
+        var lobby = screen.Lobby;
+        return lobby.NetService.Type != NetGameType.Client && !lobby.LocalPlayer.isReady;
+    }
+
+    private static T? GetInstanceFieldValue<T>(object? target, string fieldName) where T : class
+    {
+        if (target == null)
+        {
+            return null;
+        }
+
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var field = target.GetType().GetField(fieldName, flags);
+        return field?.GetValue(target) as T;
+    }
+
+    private static T? InvokeInstanceMethod<T>(object? target, string methodName, params object?[] args) where T : class
+    {
+        if (target == null)
+        {
+            return null;
+        }
+
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        var method = target.GetType().GetMethod(methodName, flags);
+        return method?.Invoke(target, args) as T;
     }
 
     private static IReadOnlyCollection<ulong> GetConnectedPlayerIds(RunState? runState)
@@ -4749,6 +5099,8 @@ internal sealed class GameStatePayload
     public SelectionPayload? selection { get; init; }
 
     public CharacterSelectPayload? character_select { get; init; }
+
+    public CustomRunPayload? custom_run { get; init; }
 
     public TimelinePayload? timeline { get; init; }
 
@@ -4976,6 +5328,51 @@ internal sealed class CharacterSelectPayload
     public CharacterSelectOptionPayload[] characters { get; init; } = Array.Empty<CharacterSelectOptionPayload>();
 }
 
+internal sealed class CustomRunPayload
+{
+    public string? selected_character_id { get; init; }
+
+    public bool is_multiplayer { get; init; }
+
+    public string net_game_type { get; init; } = string.Empty;
+
+    public bool can_embark { get; init; }
+
+    public bool can_unready { get; init; }
+
+    public bool can_increase_ascension { get; init; }
+
+    public bool can_decrease_ascension { get; init; }
+
+    public bool can_set_seed { get; init; }
+
+    public bool can_set_ascension { get; init; }
+
+    public bool can_set_modifiers { get; init; }
+
+    public bool local_ready { get; init; }
+
+    public bool is_waiting_for_players { get; init; }
+
+    public int player_count { get; init; }
+
+    public int max_players { get; init; }
+
+    public int ascension { get; init; }
+
+    public int max_ascension { get; init; }
+
+    public string? seed { get; init; }
+
+    public string[] modifier_ids { get; init; } = Array.Empty<string>();
+
+    public CharacterSelectPlayerPayload[] players { get; init; } = Array.Empty<CharacterSelectPlayerPayload>();
+
+    public CharacterSelectOptionPayload[] characters { get; init; } = Array.Empty<CharacterSelectOptionPayload>();
+
+    public CustomRunModifierOptionPayload[] modifiers { get; init; } = Array.Empty<CustomRunModifierOptionPayload>();
+}
+
 internal sealed class CharacterSelectPlayerPayload
 {
     public string player_id { get; init; } = string.Empty;
@@ -5006,6 +5403,19 @@ internal sealed class CharacterSelectOptionPayload
     public bool is_selected { get; init; }
 
     public bool is_random { get; init; }
+}
+
+internal sealed class CustomRunModifierOptionPayload
+{
+    public int index { get; init; }
+
+    public string modifier_id { get; init; } = string.Empty;
+
+    public string name { get; init; } = string.Empty;
+
+    public string description { get; init; } = string.Empty;
+
+    public bool is_selected { get; init; }
 }
 
 internal sealed class TimelinePayload
@@ -5670,4 +6080,8 @@ internal sealed class ActionDescriptor
     public bool requires_target { get; init; }
 
     public bool requires_index { get; init; }
+
+    public string[] required_parameters { get; init; } = Array.Empty<string>();
+
+    public string[] optional_parameters { get; init; } = Array.Empty<string>();
 }

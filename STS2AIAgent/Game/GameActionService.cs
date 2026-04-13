@@ -22,6 +22,7 @@ using MegaCrit.Sts2.Core.Nodes.Rewards;
 using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
+using MegaCrit.Sts2.Core.Nodes.Screens.CustomRun;
 using MegaCrit.Sts2.Core.Nodes.Screens.GameOverScreen;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
@@ -60,6 +61,7 @@ internal static class GameActionService
             "continue_run" => ExecuteContinueRunAsync(),
             "abandon_run" => ExecuteAbandonRunAsync(),
             "open_character_select" => ExecuteOpenCharacterSelectAsync(),
+            "open_custom_run" => ExecuteOpenCustomRunAsync(),
             "open_timeline" => ExecuteOpenTimelineAsync(),
             "close_main_menu_submenu" => ExecuteCloseMainMenuSubmenuAsync(),
             "choose_timeline_epoch" => ExecuteChooseTimelineEpochAsync(request),
@@ -92,6 +94,10 @@ internal static class GameActionService
             "disconnect_multiplayer_lobby" => ExecuteDisconnectMultiplayerLobbyAsync(),
             "increase_ascension" => ExecuteAdjustAscensionAsync(1, "increase_ascension"),
             "decrease_ascension" => ExecuteAdjustAscensionAsync(-1, "decrease_ascension"),
+            "set_custom_seed" => ExecuteSetCustomSeedAsync(request),
+            "set_custom_ascension" => ExecuteSetCustomAscensionAsync(request),
+            "toggle_custom_modifier" => ExecuteToggleCustomModifierAsync(request),
+            "set_custom_modifiers" => ExecuteSetCustomModifiersAsync(request),
             "use_potion" => ExecuteUsePotionAsync(request),
             "discard_potion" => ExecuteDiscardPotionAsync(request),
             "run_console_command" => ExecuteRunConsoleCommandAsync(request),
@@ -305,6 +311,35 @@ internal static class GameActionService
         return new ActionResponsePayload
         {
             action = "open_character_select",
+            status = stable ? "completed" : "pending",
+            stable = stable,
+            message = stable ? "Action completed." : "Action queued but state is still transitioning.",
+            state = GameStateService.BuildStatePayload()
+        };
+    }
+
+    private static async Task<ActionResponsePayload> ExecuteOpenCustomRunAsync()
+    {
+        var currentScreen = ActiveScreenContext.Instance.GetCurrentScreen();
+        var screen = GameStateService.ResolveScreen(currentScreen);
+
+        if (currentScreen is not NMainMenu mainMenu || !GameStateService.CanOpenCustomRun(currentScreen))
+        {
+            throw new ApiException(409, "invalid_action", "Action is not available in the current state.", new
+            {
+                action = "open_custom_run",
+                screen
+            });
+        }
+
+        var customRunScreen = mainMenu.SubmenuStack.GetSubmenuType<NCustomRunScreen>();
+        customRunScreen.InitializeSingleplayer();
+        mainMenu.SubmenuStack.Push(customRunScreen);
+        var stable = await WaitForMainMenuSubmenuOpenAsync<NCustomRunScreen>(mainMenu, TimeSpan.FromSeconds(10));
+
+        return new ActionResponsePayload
+        {
+            action = "open_custom_run",
             status = stable ? "completed" : "pending",
             stable = stable,
             message = stable ? "Action completed." : "Action queued but state is still transitioning.",
@@ -2327,7 +2362,7 @@ internal static class GameActionService
             return await ExecuteSelectMultiplayerLobbyCharacterAsync(request, multiplayerTestScene, screen);
         }
 
-        if (currentScreen is not NCharacterSelectScreen characterSelectScreen || !GameStateService.CanSelectCharacter(currentScreen))
+        if (!GameStateService.CanSelectCharacter(currentScreen))
         {
             throw new ApiException(409, "invalid_action", "Action is not available in the current state.", new
             {
@@ -2344,7 +2379,23 @@ internal static class GameActionService
             });
         }
 
-        var buttons = GameStateService.GetCharacterSelectButtons(currentScreen);
+        IReadOnlyList<NCharacterSelectButton> buttons = currentScreen switch
+        {
+            NCharacterSelectScreen => GameStateService.GetCharacterSelectButtons(currentScreen),
+            NCustomRunScreen => GameStateService.GetCustomRunCharacterButtons(currentScreen),
+            _ => Array.Empty<NCharacterSelectButton>()
+        };
+
+        var lobby = GameStateService.GetStartRunLobby(currentScreen);
+        if (lobby == null || buttons.Count == 0)
+        {
+            throw new ApiException(409, "invalid_action", "Action is not available in the current state.", new
+            {
+                action = "select_character",
+                screen
+            });
+        }
+
         if (request.option_index < 0 || request.option_index >= buttons.Count)
         {
             throw new ApiException(409, "invalid_target", "option_index is out of range.", new
@@ -2376,9 +2427,9 @@ internal static class GameActionService
             });
         }
 
-        var previousCharacterId = characterSelectScreen.Lobby.LocalPlayer.character.Id.Entry;
+        var previousCharacterId = lobby.LocalPlayer.character.Id.Entry;
         button.Select();
-        var stable = await WaitForCharacterSelectionTransitionAsync(characterSelectScreen, button.Character.Id.Entry, previousCharacterId, TimeSpan.FromSeconds(5));
+        var stable = await WaitForLobbyCharacterSelectionTransitionAsync(currentScreen, lobby, button.Character.Id.Entry, previousCharacterId, TimeSpan.FromSeconds(5));
 
         return new ActionResponsePayload
         {
@@ -2453,8 +2504,9 @@ internal static class GameActionService
     {
         var currentScreen = ActiveScreenContext.Instance.GetCurrentScreen();
         var screen = GameStateService.ResolveScreen(currentScreen);
+        var lobby = GameStateService.GetStartRunLobby(currentScreen);
 
-        if (!GameStateService.CanEmbark(currentScreen) || currentScreen is not NCharacterSelectScreen characterSelectScreen)
+        if (!GameStateService.CanEmbark(currentScreen) || lobby == null)
         {
             throw new ApiException(409, "invalid_action", "Action is not available in the current state.", new
             {
@@ -2471,7 +2523,7 @@ internal static class GameActionService
             }, retryable: true);
 
         embarkButton.ForceClick();
-        var stable = await WaitForEmbarkTransitionAsync(characterSelectScreen, TimeSpan.FromSeconds(10));
+        var stable = await WaitForEmbarkTransitionAsync(currentScreen, lobby, TimeSpan.FromSeconds(10));
 
         return new ActionResponsePayload
         {
@@ -2520,7 +2572,8 @@ internal static class GameActionService
             };
         }
 
-        if (!GameStateService.CanUnready(currentScreen) || currentScreen is not NCharacterSelectScreen characterSelectScreen)
+        var startRunLobby = GameStateService.GetStartRunLobby(currentScreen);
+        if (!GameStateService.CanUnready(currentScreen) || startRunLobby == null)
         {
             throw new ApiException(409, "invalid_action", "Action is not available in the current state.", new
             {
@@ -2529,8 +2582,8 @@ internal static class GameActionService
             });
         }
 
-        characterSelectScreen.Lobby.SetReady(ready: false);
-        var stable = await WaitForLobbyReadyTransitionAsync(characterSelectScreen, ready: false, TimeSpan.FromSeconds(5));
+        startRunLobby.SetReady(ready: false);
+        var stable = await WaitForLobbyReadyTransitionAsync(startRunLobby, ready: false, TimeSpan.FromSeconds(5));
 
         return new ActionResponsePayload
         {
@@ -2705,8 +2758,9 @@ internal static class GameActionService
         var canAdjust = delta > 0
             ? GameStateService.CanIncreaseAscension(currentScreen)
             : GameStateService.CanDecreaseAscension(currentScreen);
+        var lobby = GameStateService.GetStartRunLobby(currentScreen);
 
-        if (!canAdjust || currentScreen is not NCharacterSelectScreen characterSelectScreen)
+        if (!canAdjust || lobby == null)
         {
             throw new ApiException(409, "invalid_action", "Action is not available in the current state.", new
             {
@@ -2715,9 +2769,9 @@ internal static class GameActionService
             });
         }
 
-        var targetAscension = characterSelectScreen.Lobby.Ascension + delta;
-        characterSelectScreen.Lobby.SyncAscensionChange(targetAscension);
-        var stable = await WaitForLobbyAscensionTransitionAsync(characterSelectScreen, targetAscension, TimeSpan.FromSeconds(5));
+        var targetAscension = lobby.Ascension + delta;
+        lobby.SyncAscensionChange(targetAscension);
+        var stable = await WaitForLobbyAscensionTransitionAsync(lobby, targetAscension, TimeSpan.FromSeconds(5));
 
         return new ActionResponsePayload
         {
@@ -2727,6 +2781,194 @@ internal static class GameActionService
             message = stable ? "Action completed." : "Action queued but state is still transitioning.",
             state = GameStateService.BuildStatePayload()
         };
+    }
+
+    private static async Task<ActionResponsePayload> ExecuteSetCustomSeedAsync(ActionRequest request)
+    {
+        var currentScreen = ActiveScreenContext.Instance.GetCurrentScreen();
+        var screen = GameStateService.ResolveScreen(currentScreen);
+        var customRunScreen = GameStateService.GetCustomRunScreen(currentScreen);
+
+        if (!GameStateService.CanSetCustomSeed(currentScreen) || customRunScreen == null)
+        {
+            throw new ApiException(409, "invalid_action", "Action is not available in the current state.", new
+            {
+                action = "set_custom_seed",
+                screen
+            });
+        }
+
+        if (request.seed == null)
+        {
+            throw new ApiException(400, "invalid_request", "set_custom_seed requires seed.", new
+            {
+                action = "set_custom_seed"
+            });
+        }
+
+        var seed = request.seed.Trim();
+        var seedInput = GameStateService.GetCustomRunSeedInput(currentScreen);
+        if (seedInput != null)
+        {
+            seedInput.Text = seed;
+        }
+
+        InvokePrivateVoid(customRunScreen, "OnSeedInputSubmitted", seed);
+        var stable = await WaitForLobbySeedTransitionAsync(customRunScreen.Lobby, seed, TimeSpan.FromSeconds(5));
+
+        return new ActionResponsePayload
+        {
+            action = "set_custom_seed",
+            status = stable ? "completed" : "pending",
+            stable = stable,
+            message = stable ? "Action completed." : "Action queued but state is still transitioning.",
+            state = GameStateService.BuildStatePayload()
+        };
+    }
+
+    private static async Task<ActionResponsePayload> ExecuteSetCustomAscensionAsync(ActionRequest request)
+    {
+        var currentScreen = ActiveScreenContext.Instance.GetCurrentScreen();
+        var screen = GameStateService.ResolveScreen(currentScreen);
+        var customRunScreen = GameStateService.GetCustomRunScreen(currentScreen);
+
+        if (!GameStateService.CanSetCustomAscension(currentScreen) || customRunScreen == null)
+        {
+            throw new ApiException(409, "invalid_action", "Action is not available in the current state.", new
+            {
+                action = "set_custom_ascension",
+                screen
+            });
+        }
+
+        if (request.ascension == null)
+        {
+            throw new ApiException(400, "invalid_request", "set_custom_ascension requires ascension.", new
+            {
+                action = "set_custom_ascension"
+            });
+        }
+
+        var lobby = customRunScreen.Lobby;
+        var targetAscension = request.ascension.Value;
+        if (targetAscension < 0 || targetAscension > lobby.MaxAscension)
+        {
+            throw new ApiException(409, "invalid_target", "ascension is out of range.", new
+            {
+                action = "set_custom_ascension",
+                ascension = request.ascension,
+                max_ascension = lobby.MaxAscension
+            });
+        }
+
+        lobby.SyncAscensionChange(targetAscension);
+        var stable = await WaitForLobbyAscensionTransitionAsync(lobby, targetAscension, TimeSpan.FromSeconds(5));
+
+        return new ActionResponsePayload
+        {
+            action = "set_custom_ascension",
+            status = stable ? "completed" : "pending",
+            stable = stable,
+            message = stable ? "Action completed." : "Action queued but state is still transitioning.",
+            state = GameStateService.BuildStatePayload()
+        };
+    }
+
+    private static async Task<ActionResponsePayload> ExecuteToggleCustomModifierAsync(ActionRequest request)
+    {
+        var currentScreen = ActiveScreenContext.Instance.GetCurrentScreen();
+        var screen = GameStateService.ResolveScreen(currentScreen);
+        var customRunScreen = GameStateService.GetCustomRunScreen(currentScreen);
+
+        if (!GameStateService.CanSetCustomModifiers(currentScreen) || customRunScreen == null)
+        {
+            throw new ApiException(409, "invalid_action", "Action is not available in the current state.", new
+            {
+                action = "toggle_custom_modifier",
+                screen
+            });
+        }
+
+        var availableModifiers = GameStateService.GetCustomRunAvailableModifiers(currentScreen).ToArray();
+        if (request.modifier_index == null && string.IsNullOrWhiteSpace(request.modifier_id))
+        {
+            throw new ApiException(400, "invalid_request", "toggle_custom_modifier requires modifier_id or modifier_index.", new
+            {
+                action = "toggle_custom_modifier"
+            });
+        }
+
+        var targetModifier = ResolveCustomRunModifierTarget(
+            availableModifiers,
+            request.modifier_index,
+            request.modifier_id,
+            "toggle_custom_modifier");
+        var targetSignature = BuildModifierSignature(targetModifier);
+        var selectedModifiers = customRunScreen.Lobby.Modifiers.ToList();
+        var selectedSignatures = new HashSet<string>(
+            selectedModifiers.Select(BuildModifierSignature),
+            StringComparer.Ordinal);
+
+        if (request.enabled == true)
+        {
+            if (selectedSignatures.Add(targetSignature))
+            {
+                selectedModifiers.Add(targetModifier);
+            }
+        }
+        else if (request.enabled == false)
+        {
+            selectedModifiers = selectedModifiers
+                .Where(modifier => !string.Equals(BuildModifierSignature(modifier), targetSignature, StringComparison.Ordinal))
+                .ToList();
+        }
+        else if (!selectedSignatures.Add(targetSignature))
+        {
+            selectedModifiers = selectedModifiers
+                .Where(modifier => !string.Equals(BuildModifierSignature(modifier), targetSignature, StringComparison.Ordinal))
+                .ToList();
+        }
+        else
+        {
+            selectedModifiers.Add(targetModifier);
+        }
+
+        return await ApplyCustomModifiersAsync(customRunScreen, selectedModifiers, "toggle_custom_modifier");
+    }
+
+    private static async Task<ActionResponsePayload> ExecuteSetCustomModifiersAsync(ActionRequest request)
+    {
+        var currentScreen = ActiveScreenContext.Instance.GetCurrentScreen();
+        var screen = GameStateService.ResolveScreen(currentScreen);
+        var customRunScreen = GameStateService.GetCustomRunScreen(currentScreen);
+
+        if (!GameStateService.CanSetCustomModifiers(currentScreen) || customRunScreen == null)
+        {
+            throw new ApiException(409, "invalid_action", "Action is not available in the current state.", new
+            {
+                action = "set_custom_modifiers",
+                screen
+            });
+        }
+
+        if (request.modifier_ids == null)
+        {
+            throw new ApiException(400, "invalid_request", "set_custom_modifiers requires modifier_ids.", new
+            {
+                action = "set_custom_modifiers"
+            });
+        }
+
+        var requestedIds = request.modifier_ids
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var targetModifiers = GameStateService.GetCustomRunAvailableModifiers(currentScreen)
+            .Where(modifier => requestedIds.Contains(modifier.Id.Entry, StringComparer.Ordinal))
+            .ToList();
+
+        return await ApplyCustomModifiersAsync(customRunScreen, targetModifiers, "set_custom_modifiers");
     }
 
     private static async Task<ActionResponsePayload> ExecuteUsePotionAsync(ActionRequest request)
@@ -3460,8 +3702,9 @@ internal static class GameActionService
         return !ReferenceEquals(finalScreen, submenu) || !submenuStack.SubmenusOpen;
     }
 
-    private static async Task<bool> WaitForCharacterSelectionTransitionAsync(
-        NCharacterSelectScreen screen,
+    private static async Task<bool> WaitForLobbyCharacterSelectionTransitionAsync(
+        IScreenContext? screenContext,
+        StartRunLobby lobby,
         string currentCharacterId,
         string previousCharacterId,
         TimeSpan timeout)
@@ -3476,21 +3719,23 @@ internal static class GameActionService
         {
             await WaitForNextFrameAsync();
 
-            if (!GodotObject.IsInstanceValid(screen))
+            var currentScreen = ActiveScreenContext.Instance.GetCurrentScreen();
+            if (!ReferenceEquals(currentScreen, screenContext) &&
+                GameStateService.ResolveScreen(currentScreen) != "UNKNOWN")
             {
                 return true;
             }
 
-            if (screen.Lobby.LocalPlayer.character.Id.Entry == currentCharacterId)
+            if (lobby.LocalPlayer.character.Id.Entry == currentCharacterId)
             {
                 return true;
             }
         }
 
-        return screen.Lobby.LocalPlayer.character.Id.Entry == currentCharacterId;
+        return lobby.LocalPlayer.character.Id.Entry == currentCharacterId;
     }
 
-    private static async Task<bool> WaitForEmbarkTransitionAsync(NCharacterSelectScreen screen, TimeSpan timeout)
+    private static async Task<bool> WaitForEmbarkTransitionAsync(IScreenContext? screenContext, StartRunLobby lobby, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
@@ -3502,13 +3747,13 @@ internal static class GameActionService
                 return true;
             }
 
-            if (screen.Lobby.NetService.Type.IsMultiplayer() && screen.Lobby.LocalPlayer.isReady)
+            if (lobby.NetService.Type.IsMultiplayer() && lobby.LocalPlayer.isReady)
             {
                 return true;
             }
 
             var currentScreen = ActiveScreenContext.Instance.GetCurrentScreen();
-            if (!ReferenceEquals(currentScreen, screen) &&
+            if (!ReferenceEquals(currentScreen, screenContext) &&
                 GameStateService.ResolveScreen(currentScreen) != "UNKNOWN")
             {
                 return true;
@@ -3516,55 +3761,200 @@ internal static class GameActionService
         }
 
         var finalScreen = ActiveScreenContext.Instance.GetCurrentScreen();
-        if (screen.Lobby.NetService.Type.IsMultiplayer() && screen.Lobby.LocalPlayer.isReady)
+        if (lobby.NetService.Type.IsMultiplayer() && lobby.LocalPlayer.isReady)
         {
             return true;
         }
 
-        return !ReferenceEquals(finalScreen, screen) &&
+        return !ReferenceEquals(finalScreen, screenContext) &&
                GameStateService.ResolveScreen(finalScreen) != "UNKNOWN";
     }
 
-    private static async Task<bool> WaitForLobbyReadyTransitionAsync(NCharacterSelectScreen screen, bool ready, TimeSpan timeout)
+    private static async Task<bool> WaitForLobbyReadyTransitionAsync(StartRunLobby lobby, bool ready, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
             await WaitForNextFrameAsync();
 
-            if (!GodotObject.IsInstanceValid(screen))
-            {
-                return ready;
-            }
-
-            if (screen.Lobby.LocalPlayer.isReady == ready)
+            if (lobby.LocalPlayer.isReady == ready)
             {
                 return true;
             }
         }
 
-        return GodotObject.IsInstanceValid(screen) && screen.Lobby.LocalPlayer.isReady == ready;
+        return lobby.LocalPlayer.isReady == ready;
     }
 
-    private static async Task<bool> WaitForLobbyAscensionTransitionAsync(NCharacterSelectScreen screen, int targetAscension, TimeSpan timeout)
+    private static async Task<bool> WaitForLobbyAscensionTransitionAsync(StartRunLobby lobby, int targetAscension, TimeSpan timeout)
     {
         var deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
             await WaitForNextFrameAsync();
 
-            if (!GodotObject.IsInstanceValid(screen))
-            {
-                return false;
-            }
-
-            if (screen.Lobby.Ascension == targetAscension)
+            if (lobby.Ascension == targetAscension)
             {
                 return true;
             }
         }
 
-        return GodotObject.IsInstanceValid(screen) && screen.Lobby.Ascension == targetAscension;
+        return lobby.Ascension == targetAscension;
+    }
+
+    private static async Task<bool> WaitForLobbySeedTransitionAsync(StartRunLobby lobby, string targetSeed, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            await WaitForNextFrameAsync();
+
+            if (string.Equals(lobby.Seed ?? string.Empty, targetSeed, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return string.Equals(lobby.Seed ?? string.Empty, targetSeed, StringComparison.Ordinal);
+    }
+
+    private static async Task<bool> WaitForLobbyModifiersTransitionAsync(StartRunLobby lobby, IReadOnlyCollection<ModifierModel> targetModifiers, TimeSpan timeout)
+    {
+        static string[] Normalize(IEnumerable<ModifierModel> modifiers)
+        {
+            return modifiers
+                .Select(BuildModifierSignature)
+                .OrderBy(signature => signature, StringComparer.Ordinal)
+                .ToArray();
+        }
+
+        var normalizedTarget = Normalize(targetModifiers);
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            await WaitForNextFrameAsync();
+
+            var current = Normalize(lobby.Modifiers);
+            if (current.SequenceEqual(normalizedTarget, StringComparer.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return Normalize(lobby.Modifiers)
+            .SequenceEqual(normalizedTarget, StringComparer.Ordinal);
+    }
+
+    private static async Task<ActionResponsePayload> ApplyCustomModifiersAsync(
+        NCustomRunScreen customRunScreen,
+        IReadOnlyCollection<ModifierModel> targetModifiers,
+        string actionName)
+    {
+        var currentScreen = ActiveScreenContext.Instance.GetCurrentScreen();
+        var screen = GameStateService.ResolveScreen(currentScreen);
+        var availableModifiers = GameStateService.GetCustomRunAvailableModifiers(currentScreen).ToArray();
+        if (availableModifiers.Length == 0)
+        {
+            throw new ApiException(503, "state_unavailable", "Custom run modifiers are unavailable.", new
+            {
+                action = actionName,
+                screen
+            }, retryable: true);
+        }
+
+        var availableSignatures = new HashSet<string>(
+            availableModifiers.Select(BuildModifierSignature),
+            StringComparer.Ordinal);
+        var targetSignatures = targetModifiers
+            .Select(BuildModifierSignature)
+            .ToArray();
+        var missingSignatures = targetSignatures
+            .Where(signature => !availableSignatures.Contains(signature))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(signature => signature, StringComparer.Ordinal)
+            .ToArray();
+        if (missingSignatures.Length > 0)
+        {
+            throw new ApiException(409, "invalid_target", "One or more modifier_ids are invalid.", new
+            {
+                action = actionName,
+                modifier_signatures = missingSignatures
+            });
+        }
+
+        var targetSignatureSet = new HashSet<string>(targetSignatures, StringComparer.Ordinal);
+        var orderedTargetModifiers = availableModifiers
+            .Where(modifier => targetSignatureSet.Contains(BuildModifierSignature(modifier)))
+            .ToList();
+
+        customRunScreen.Lobby.SetModifiers(orderedTargetModifiers);
+        var stable = await WaitForLobbyModifiersTransitionAsync(customRunScreen.Lobby, orderedTargetModifiers, TimeSpan.FromSeconds(5));
+
+        return new ActionResponsePayload
+        {
+            action = actionName,
+            status = stable ? "completed" : "pending",
+            stable = stable,
+            message = stable ? "Action completed." : "Action queued but state is still transitioning.",
+            state = GameStateService.BuildStatePayload()
+        };
+    }
+
+    private static ModifierModel ResolveCustomRunModifierTarget(
+        IReadOnlyList<ModifierModel> availableModifiers,
+        int? modifierIndex,
+        string? modifierId,
+        string actionName)
+    {
+        if (modifierIndex != null)
+        {
+            if (modifierIndex < 0 || modifierIndex >= availableModifiers.Count)
+            {
+                throw new ApiException(409, "invalid_target", "modifier_index is out of range.", new
+                {
+                    action = actionName,
+                    modifier_index = modifierIndex,
+                    option_count = availableModifiers.Count
+                });
+            }
+
+            return availableModifiers[modifierIndex.Value];
+        }
+
+        var normalizedId = modifierId!.Trim();
+        var matches = availableModifiers
+            .Select((modifier, index) => new { modifier, index })
+            .Where(entry => string.Equals(entry.modifier.Id.Entry, normalizedId, StringComparison.Ordinal))
+            .ToArray();
+        if (matches.Length == 0)
+        {
+            throw new ApiException(409, "invalid_target", "modifier_id was not found.", new
+            {
+                action = actionName,
+                modifier_id = normalizedId
+            });
+        }
+
+        if (matches.Length > 1)
+        {
+            throw new ApiException(409, "invalid_target", "modifier_id is ambiguous; use modifier_index instead.", new
+            {
+                action = actionName,
+                modifier_id = normalizedId,
+                modifier_indices = matches.Select(entry => entry.index).ToArray()
+            });
+        }
+
+        return matches[0].modifier;
+    }
+
+    private static string BuildModifierSignature(ModifierModel modifier)
+    {
+        return string.Join(
+            "|",
+            modifier.Id.Entry,
+            modifier.Title.GetFormattedText(),
+            modifier.Description.GetFormattedText());
     }
 
     private static async Task<bool> WaitForMultiplayerLobbyCharacterSelectionTransitionAsync(
@@ -3868,7 +4258,7 @@ internal static class GameActionService
 
     private static void InvokePrivateVoid(object target, string methodName, params object?[] args)
     {
-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         var method = target.GetType().GetMethod(methodName, flags)
             ?? throw new InvalidOperationException($"Method '{methodName}' was not found on {target.GetType().FullName}.");
         method.Invoke(target, args);
@@ -3963,6 +4353,18 @@ internal sealed class ActionRequest
     public int? target_index { get; init; }
 
     public int? option_index { get; init; }
+
+    public string? seed { get; init; }
+
+    public int? ascension { get; init; }
+
+    public string? modifier_id { get; init; }
+
+    public int? modifier_index { get; init; }
+
+    public string[]? modifier_ids { get; init; }
+
+    public bool? enabled { get; init; }
 
     public string? command { get; init; }
 
